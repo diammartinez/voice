@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dictado</title>
+  <meta name="claude:search"
+    content="Página de dictado por voz en español. La persona pulsa un botón grande para hablar, el texto aparece en letra muy grande sobre fondo negro y otro botón lo copia. Voz a texto, transcripción, accesibilidad para baja visión.">
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      height: 100%;
+      margin: 0;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      padding: 16px;
+      height: 100dvh;
+      background: #000;
+      color: #fff;
+      font-family: Verdana, "Segoe UI", sans-serif;
+    }
+
+    textarea {
+      flex: 1;
+      min-height: 120px;
+      width: 100%;
+      resize: none;
+      padding: 20px;
+      font: bold clamp(28px, 4.5vw, 48px)/1.45 Verdana, "Segoe UI", sans-serif;
+      background: #000;
+      color: #fff;
+      border: 4px solid #fff;
+      border-radius: 16px;
+    }
+
+    textarea::placeholder {
+      color: #ccc;
+      opacity: 1;
+    }
+
+    #estado {
+      margin: 0;
+      min-height: 1.4em;
+      font-size: clamp(20px, 3vw, 30px);
+      font-weight: bold;
+      text-align: center;
+    }
+
+    .botones {
+      display: flex;
+      gap: 16px;
+    }
+
+    button {
+      border: 4px solid #fff;
+      border-radius: 16px;
+      cursor: pointer;
+      color: #000;
+      font: bold clamp(26px, 5vw, 56px)/1.1 Verdana, "Segoe UI", sans-serif;
+      min-height: clamp(110px, 22vh, 200px);
+      padding: 8px;
+    }
+
+    #hablar {
+      flex: 2;
+      background: #ffe600;
+    }
+
+    #hablar.escuchando {
+      background: #c40000;
+      color: #fff;
+    }
+
+    #copiar {
+      flex: 1;
+      background: #fff;
+    }
+
+    :focus-visible {
+      outline: 6px solid #4db8ff;
+      outline-offset: 3px;
+    }
+
+    @media (max-width: 600px) {
+      .botones {
+        flex-direction: column;
+      }
+
+      #hablar,
+      #copiar {
+        flex: none;
+        min-height: 84px;
+      }
+
+      #hablar {
+        min-height: 130px;
+        font-size: 44px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <textarea id="texto" aria-label="Texto dictado" placeholder="Aquí aparecerá el texto" spellcheck="false"></textarea>
+  <p id="estado" role="status"></p>
+  <div class="botones">
+    <button id="hablar" type="button" autofocus>HABLAR</button>
+    <button id="copiar" type="button">COPIAR</button>
+  </div>
+
+  <script>
+    const caja = document.getElementById('texto');
+    const estado = document.getElementById('estado');
+    const btnHablar = document.getElementById('hablar');
+    const btnCopiar = document.getElementById('copiar');
+    const Reconocedor = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    let rec = null;
+    let escuchando = false;   // lo que quiere la persona
+    let activo = false;       // lo que está haciendo el navegador
+    let base = '';            // texto anterior a la sesión actual
+    let recopiar = false;
+
+    // Convierte los signos dictados ("coma", "punto y aparte"...) en signos.
+    const signos = [
+      [/(?<!\p{L})(?:punto y aparte|nuevo párrafo|nueva línea)(?!\p{L})/giu, m => /^punto/i.test(m) ? '.\n' : '\n'],
+      [/(?<!\p{L})punto y seguido(?!\p{L})/giu, '.'],
+      [/(?<!\p{L})punto y coma(?!\p{L})/giu, ';'],
+      [/(?<!\p{L})dos puntos(?!\p{L})/giu, ':'],
+      [/(?<!\p{L})(?:abrir|abre) (?:signo de )?interrogación(?!\p{L})/giu, '¿'],
+      [/(?<!\p{L})(?:cerrar|cierra) (?:signo de )?interrogación(?!\p{L})/giu, '?'],
+      [/(?<!\p{L})(?:abrir|abre) (?:signo de )?(?:exclamación|admiración)(?!\p{L})/giu, '¡'],
+      [/(?<!\p{L})(?:cerrar|cierra) (?:signo de )?(?:exclamación|admiración)(?!\p{L})/giu, '!'],
+      // Se respetan frases normales como "el punto de vista" o "que coma".
+      [/(?<!\p{L})(?<!(?<!\p{L})(?:el|un|al|del|este|ese|cada|qué|a|en) )punto(?! de(?!\p{L}))(?!\p{L})/giu, '.'],
+      [/(?<!\p{L})(?<!(?<!\p{L})(?:que|en|no|un|el|la|una) )coma(?!\p{L})/giu, ',']
+    ];
+
+    function unir(anterior, dictado) {
+      let t = dictado.replace(/\s+/g, ' ').trim();
+      for (const [patron, signo] of signos) t = t.replace(patron, signo);
+      t = t.replace(/ +([.,;:?!\n])/g, '$1').replace(/([¿¡\n]) +/g, '$1');
+      if (!t) return anterior;
+      const espacio = anterior && !/\s$/.test(anterior) && !/^[.,;:?!\n]/.test(t) ? ' ' : '';
+      const inicio = anterior + espacio;
+      const todo = inicio + t;
+      // Mayúscula al empezar y después de cada punto; solo en lo recién dictado.
+      return todo.replace(/(^|[.?!]\s+|\n\s*)([¿¡]?)(\p{Ll})/gu, (m, a, b, c, pos) =>
+        pos + m.length > inicio.length ? a + b + c.toUpperCase() : m);
+    }
+
+    let audio;
+    function tono(subir) {
+      try {
+        audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+        audio.resume();
+        (subir ? [440, 880] : [880, 440]).forEach((hz, i) => {
+          const o = audio.createOscillator(), g = audio.createGain();
+          o.frequency.value = hz; g.gain.value = 0.15;
+          o.connect(g).connect(audio.destination);
+          o.start(audio.currentTime + i * 0.13);
+          o.stop(audio.currentTime + i * 0.13 + 0.11);
+        });
+      } catch (e) { /* el sonido es solo una ayuda */ }
+    }
+
+    function mostrar() {
+      btnHablar.textContent = escuchando ? 'DETENER' : 'HABLAR';
+      btnHablar.classList.toggle('escuchando', escuchando);
+      caja.readOnly = escuchando || activo;
+    }
+
+    function arrancar() {
+      if (activo || !escuchando) return;
+      base = caja.value;
+      try { rec.start(); activo = true; }
+      catch (e) { detener('No se pudo iniciar. Intente de nuevo.'); }
+    }
+
+    function iniciar() {
+      escuchando = true;
+      recopiar = false;
+      estado.textContent = 'Escuchando…';
+      tono(true);
+      arrancar();
+      mostrar();
+    }
+
+    function detener(mensaje) {
+      if (escuchando) tono(false);
+      escuchando = false;
+      estado.textContent = mensaje || '';
+      if (activo) rec.stop();
+      mostrar();
+    }
+
+    if (Reconocedor) {
+      rec = new Reconocedor();
+      const idioma = navigator.language || '';
+      rec.lang = /^es-[A-Z]{2}$/.test(idioma) ? idioma : 'es-MX';
+      rec.interimResults = true;
+      // En Android el modo continuo repite palabras; ahí se reinicia tras cada frase.
+      rec.continuous = !/Android/i.test(navigator.userAgent);
+
+      rec.onresult = e => {
+        const dictado = Array.from(e.results, r => r[0].transcript.trim()).join(' ');
+        caja.value = unir(base, dictado);
+        caja.scrollTop = caja.scrollHeight;
+      };
+      rec.onerror = e => {
+        const mensajes = {
+          'not-allowed': 'Falta permitir el uso del micrófono.',
+          'service-not-allowed': 'El dictado no está permitido en este navegador.',
+          'audio-capture': 'No se encontró un micrófono.',
+          'network': 'No hay conexión a internet.',
+          'language-not-supported': 'Este navegador no admite dictado en español.'
+        };
+        if (mensajes[e.error]) detener(mensajes[e.error]);
+      };
+      // El navegador se detiene solo tras un silencio: se reanuda sin que se note.
+      rec.onend = () => {
+        activo = false;
+        base = caja.value;
+        if (escuchando) setTimeout(arrancar, 250);
+        else if (recopiar) { recopiar = false; copiarTexto(); }
+        mostrar();
+      };
+    } else {
+      estado.textContent = 'Abra esta página en Google Chrome.';
+    }
+
+    btnHablar.addEventListener('click', () => {
+      if (!rec) return;
+      escuchando ? detener() : iniciar();
+    });
+
+    async function copiarTexto() {
+      try { await navigator.clipboard.writeText(caja.value); return true; }
+      catch (e) {
+        caja.select();
+        const ok = document.execCommand('copy');
+        btnCopiar.focus();
+        return ok;
+      }
+    }
+
+    btnCopiar.addEventListener('click', async () => {
+      if (!caja.value.trim()) { estado.textContent = 'Todavía no hay texto.'; return; }
+      if (escuchando) { recopiar = true; detener(); }  // al terminar, copia también la última palabra
+      estado.textContent = await copiarTexto() ? 'Texto copiado' : 'No se pudo copiar.';
+    });
+  </script>
+</body>
+
+</html>
